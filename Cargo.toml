@@ -1,0 +1,8 @@
+[workspace]
+members = [
+  "scotty-api",
+  "scotty-rag-embedding",
+  "scotty-worker",
+  "scotty-lib",
+]
+
