@@ -1,9 +1,8 @@
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{sync::{Arc, Mutex}, time::Duration, usize};
 
 use async_trait::async_trait;
-use rig::{client::CompletionClient, completion::{Chat, Prompt, ToolDefinition}, message::Message, providers::ollama::Client, tool::Tool};
+use rig::{agent::{PromptRequest, StreamingPromptRequest}, client::{AsCompletion, CompletionClient}, completion::{Chat, Prompt}, message::Message, providers::ollama::Client};
 use rmcp::{model::InitializeRequestParam, service::RunningService, transport::{SseClientTransport, TokioChildProcess}, RoleClient, ServiceExt as _};
-use serde_json::json;
 use tokio::{process::Command, sync::mpsc::{self, Sender}, task::JoinHandle};
 
 use crate::{chat::LLMChat, config::{self, McpConfig}};
@@ -26,6 +25,7 @@ impl OllamaChat {
             let ollama = Client::new();
             let mcp_tools = create_mcp_tools(&mcp).await;
             let mut agent = ollama.agent(&model)
+                .temperature(0.5)
                 .preamble("You - automatic engineer who reacts on alerts from Moira alerting system. You should use tools via MCP(model-context-protocol) to resolve alert reason.");
             for tool in mcp_tools.0 {
                 agent = agent.rmcp_tool(tool.0, tool.1);
@@ -33,8 +33,14 @@ impl OllamaChat {
             let agent = agent.build();
             while (!*corutine_stop_token.lock().unwrap()) && let Some(msg) = rx.recv().await {           
                 corutine_message_log.lock().unwrap().push(Message::user(&msg));
-                let cloned = corutine_message_log.lock().unwrap().clone();
-                let resp = agent.chat(msg, cloned).await.unwrap();
+                let mut cloned = corutine_message_log.lock().unwrap().clone();
+
+                let req = PromptRequest::new(&agent, msg)
+                    .with_history(&mut cloned)
+                    .multi_turn(100);
+                let resp = req.await.unwrap();
+                println!("{resp}");
+                
                 corutine_message_log.lock().unwrap().push(Message::assistant(resp));
             }
         });

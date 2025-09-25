@@ -6,7 +6,7 @@ use chat::LLMChatCollection;
 use ollama::OllamaChat;
 use tokio::sync::{mpsc::{self, Receiver}, Mutex};
 
-use crate::config::{Config, McpConfig, WorkerConfig, WorkersConfig};
+use crate::config::{Config, Mcp, McpConfig, WorkerConfig, WorkersConfig};
 mod chat;
 mod ollama;
 mod config;
@@ -50,8 +50,9 @@ async fn run_moira_worker(config: &Config, chat_collection: Arc<Mutex<LLMChatCol
         let chat_collection = chat_collection.clone();
         senders.push(tx);
         println!("Start worker [Moira] {i}");
+        let config = config.clone();
         tokio::spawn(async move {
-            worker_job(chat_collection, rx).await
+            worker_job(chat_collection, rx, &config.mcp).await
         });
     }
 
@@ -69,20 +70,20 @@ async fn run_moira_worker(config: &Config, chat_collection: Arc<Mutex<LLMChatCol
     }
 }
 
-async fn worker_job(chat_collection: Arc<Mutex<LLMChatCollection<String>>>, mut message: Receiver<Delivery>) {
+async fn worker_job(chat_collection: Arc<Mutex<LLMChatCollection<String>>>, mut message: Receiver<Delivery>, mcp_tools: &Mcp) {
     while let Some(delivery) = message.recv().await {
         println!("Fetched message");
         let body = serde_json::from_slice::<CreateMoiraTaskPayload>(&delivery.body).unwrap();
         let mut chat_collection = chat_collection.lock().await;
-        observe_alert(&mut chat_collection, &body).await
+        observe_alert(&mut chat_collection, &body, mcp_tools).await
     }
 }
 
-async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &CreateMoiraTaskPayload) {
+async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &CreateMoiraTaskPayload, mcp_tools: &Mcp) {
     let chat = match chat_collection.find_chat(&alert.trigger.id) {
         Some(chat) => chat,
         None => {
-            let chat = OllamaChat::new("gpt-oss".to_string(), vec![]);
+            let chat = OllamaChat::new("gpt-oss".to_string(), (*mcp_tools).clone());
             chat_collection.add_chat(alert.trigger.id.clone(), Box::new(chat));
             chat_collection.find_chat(&alert.trigger.id).unwrap()
         },
@@ -131,12 +132,12 @@ mod tests {
             }]
         };
 
-        observe_alert(&mut chat_collection, &alert).await;
+        observe_alert(&mut chat_collection, &alert, &vec![]).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
 
         alert.events[0].state = "OK".to_string();
         alert.events[0].old_state = "ERROR".to_string();
-        observe_alert(&mut chat_collection, &alert).await;
+        observe_alert(&mut chat_collection, &alert, &vec![]).await;
         
         let res = chat_collection.find_chat(&"kubernetes-pod".to_string()).unwrap();
         let messages = res.get_all_messages().await.unwrap();
