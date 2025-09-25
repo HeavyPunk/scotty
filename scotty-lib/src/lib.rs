@@ -1,6 +1,3 @@
-pub mod chat;
-pub mod ollama;
-
 pub mod tasks {
     #[derive(Debug, serde::Deserialize, serde::Serialize)]
     pub struct CreateMoiraTaskPayload {

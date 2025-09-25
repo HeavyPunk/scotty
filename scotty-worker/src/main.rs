@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use amiquip::{Connection, ConsumerMessage, ConsumerOptions, Delivery, QueueDeclareOptions};
-use scotty_lib::{chat::{LLMChatCollection}, ollama::OllamaChat, tasks::CreateMoiraTaskPayload};
+use scotty_lib::{tasks::CreateMoiraTaskPayload};
+use chat::LLMChatCollection;
+use ollama::OllamaChat;
 use tokio::sync::{mpsc::{self, Receiver}, Mutex};
 
-use crate::config::{Config, WorkerConfig, WorkersConfig};
-
-mod llm;
-
+use crate::config::{Config, McpConfig, WorkerConfig, WorkersConfig};
+mod chat;
+mod ollama;
 mod config;
 
 #[tokio::main]
@@ -18,7 +19,16 @@ async fn main() {
                 pool_size: 1
             }
         },
-        amqp_connection_string: "amqp://guest:guest@localhost:5672"
+        amqp_connection_string: "amqp://guest:guest@localhost:5672",
+        mcp: vec![McpConfig::Local(config::LocalConfig {
+            command: "npx".to_string(),
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-filesystem".to_string(),
+                ".".to_string(),
+            ]
+        }
+        )],
     };
 
     let chat_collection = Arc::new(Mutex::new(LLMChatCollection::<String>::new()));
@@ -72,7 +82,7 @@ async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &
     let chat = match chat_collection.find_chat(&alert.trigger.id) {
         Some(chat) => chat,
         None => {
-            let chat = OllamaChat::new("gpt-oss".to_string());
+            let chat = OllamaChat::new("gpt-oss".to_string(), vec![]);
             chat_collection.add_chat(alert.trigger.id.clone(), Box::new(chat));
             chat_collection.find_chat(&alert.trigger.id).unwrap()
         },
@@ -92,9 +102,12 @@ async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &
 mod tests {
     use std::time::Duration;
 
-    use rig::{client::CompletionClient, completion::ToolDefinition, providers::ollama};
-    use scotty_lib::{chat::LLMChatCollection, tasks::{CreateMoiraTaskPayload, MoiraEvent, MoiraTrigger}};
+    use rig::{client::CompletionClient, completion::{Chat, ToolDefinition}, providers::ollama::{self, Client}};
+    use rmcp::{transport::TokioChildProcess, ServiceExt as _};
+    use scotty_lib::tasks::{CreateMoiraTaskPayload, MoiraEvent, MoiraTrigger};
+    use crate::chat::LLMChatCollection;
     use serde_json::json;
+    use tokio::process::Command;
 
     use crate::observe_alert;
 

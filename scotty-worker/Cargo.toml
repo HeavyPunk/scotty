@@ -6,12 +6,18 @@ edition = "2024"
 [dependencies]
 scotty-lib = { path = "../scotty-lib" }
 
-rig-core = "0.19.0"
+rig-core = { version = "0.19.0", features = [
+  "rmcp",
+]}
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
-rmcp = { version = "0.4.0", features = [
+rmcp = { version = "0.5", features = [
   "client",
+  "transport-sse-client",
+  "reqwest",
   "transport-child-process",
 ] }
+reqwest = "0.12"
 amiquip = { version = "0.4", default-features = false }
+async-trait = "0.1"
