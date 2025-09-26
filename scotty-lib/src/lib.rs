@@ -1,3 +1,6 @@
+pub mod storage;
+pub mod redis;
+
 pub mod tasks {
     #[derive(Debug, serde::Deserialize, serde::Serialize)]
     pub struct CreateMoiraTaskPayload {
