@@ -6,6 +6,7 @@ use rig::message::Message;
 pub enum StorageError {
     RedisError(RedisError),
     Serde(String),
+    InvalidRole,
 }
 
 #[async_trait]

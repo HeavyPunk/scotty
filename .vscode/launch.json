@@ -6,7 +6,7 @@
     "configurations": [
         {
             "name": "[Worker] Debug",
-            "type": "gdb",
+            "type": "codelldb",
             "args": [],
             "request": "launch",
             "mode": "debug",

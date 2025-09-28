@@ -32,6 +32,9 @@ impl From<serde_json::Error> for StorageError {
 impl LLMChatStorage for RedisLlmChatStorage {
 
     async fn save_chat_history(&mut self, id: String, messages: &Vec<Message>) -> Result<(), StorageError> {
+        if messages.len() == 0 {
+            return Ok(());
+        }
         let client = Client::open(self.conn_string.clone())?;
         let mut conn = client.get_connection()?;
         let chat_key = make_chat_key(&id);
@@ -54,11 +57,32 @@ impl LLMChatStorage for RedisLlmChatStorage {
         let chat_key = make_chat_key(&id);
         let client = Client::open(self.conn_string.clone())?;
         let mut conn = client.get_connection()?;
-        let _: () = redis::pipe()
-            .atomic()
-            .rpush(chat_key, serialized)
-            .query(&mut conn)?;
-        Ok(())
+
+        //TODO: make check and write at one atomic operation
+        let m: Vec<String> = conn.lrange(chat_key.clone(), -1, -1)?;
+        let m = m.get(0);
+        match m {
+            Some(m) => {
+                let m = serde_json::from_str::<Message>(&m)?;
+                match (m, message) {
+                    (Message::Assistant { .. }, Message::Assistant { .. }) | (Message::User { .. }, Message::User { .. }) => Err(StorageError::InvalidRole),
+                    (Message::User { .. }, Message::Assistant { .. }) | (Message::Assistant { .. }, Message::User { .. }) => {
+                        let _: () = redis::pipe()
+                            .atomic()
+                            .rpush(chat_key, serialized)
+                            .query(&mut conn)?;
+                        Ok(())
+                    },
+                }
+            },
+            None => {
+                let _: () = redis::pipe()
+                    .atomic()
+                    .rpush(chat_key, serialized)
+                    .query(&mut conn)?;
+                Ok(())
+            },
+        }
     }
     
     async fn get_chat_history(&self, id: String) -> Result<Vec<Message>, StorageError> {
@@ -123,7 +147,7 @@ fn make_chat_key(id: &String) -> String {
 mod tests {
     use rig::message::Message;
 
-    use crate::{redis::RedisLlmChatStorage, storage::LLMChatStorage};
+    use crate::{redis::RedisLlmChatStorage, storage::{LLMChatStorage, StorageError}};
 
 
     #[tokio::test]
@@ -156,6 +180,44 @@ mod tests {
         assert_eq!(chats, Ok(vec!["1".to_string(), "2".to_string()]));
 
         assert_eq!(storage.clear().await, Ok(()));
+    }
+
+    async fn test_append_message(start_messages: Vec<Message>, new_mes: Message) -> Result<(), StorageError> {
+        let mut storage = RedisLlmChatStorage::new("redis://127.0.0.1/".to_string());
+        storage.clear().await?;
+
+        let id = "1".to_string();
+        storage.save_chat_history(id.clone(), &start_messages).await?;
+
+        let result = storage.append_message(id, &new_mes).await?;
+
+        storage.clear().await?;
+        return Ok(result);
+    }
+
+    #[tokio::test]
+    async fn test_append_message_if_current_user() {
+        let messages = vec![];
+        let res = test_append_message(messages, Message::user("First user message")).await;
+        assert_eq!(res, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn test_append_message_if_last_user_current_user() {
+        let messages = vec![
+            Message::user("First user message"),
+        ];
+        let res = test_append_message(messages, Message::user("Second user message")).await;
+        assert_eq!(res, Err(StorageError::InvalidRole));
+    }
+
+    #[tokio::test]
+    async fn test_append_message_if_last_user_current_assistant() {
+        let messages = vec![
+            Message::user("First user message"),
+        ];
+        let res = test_append_message(messages, Message::assistant("Answer")).await;
+        assert_eq!(res, Ok(()));
     }
 }
 
