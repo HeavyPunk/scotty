@@ -1,9 +1,10 @@
-use std::{sync::{Arc, Mutex}, time::Duration, usize};
+use std::{sync::{Arc}, time::Duration};
 
 use async_trait::async_trait;
-use rig::{agent::{PromptRequest, StreamingPromptRequest}, client::{AsCompletion, CompletionClient}, completion::{Chat, Prompt}, message::Message, providers::ollama::Client};
+use rig::{agent::PromptRequest, client::CompletionClient, message::Message, providers::ollama::Client};
 use rmcp::{model::InitializeRequestParam, service::RunningService, transport::{SseClientTransport, TokioChildProcess}, RoleClient, ServiceExt as _};
-use tokio::{process::Command, sync::mpsc::{self, Sender}, task::JoinHandle};
+use scotty_lib::storage::LLMChatStorage;
+use tokio::{process::Command, sync::{mpsc::{self, Sender}, Mutex}, task::JoinHandle};
 
 use crate::{chat::LLMChat, config::{self, McpConfig}};
 
@@ -15,12 +16,14 @@ pub struct OllamaChat {
 }
 
 impl OllamaChat {
-    pub fn new(model: String, mcp: config::Mcp) -> Self {
+    pub fn new<Storage: LLMChatStorage + 'static>(model: String, mcp: config::Mcp, storage: Storage) -> Self {
         let (tx, mut rx) = mpsc::channel::<String>(100);
         let message_log = Arc::new(Mutex::new(vec![]));
         let corutine_message_log = message_log.clone();
         let stop_token = Arc::new(Mutex::new(false));
         let corutine_stop_token = stop_token.clone();
+        let storage = Arc::new(Mutex::new(storage));
+        let corutine_storage = storage.clone();
         let task = tokio::spawn(async move {
             let ollama = Client::new();
             let mcp_tools = create_mcp_tools(&mcp).await;
@@ -31,17 +34,20 @@ impl OllamaChat {
                 agent = agent.rmcp_tool(tool.0, tool.1);
             }
             let agent = agent.build();
-            while (!*corutine_stop_token.lock().unwrap()) && let Some(msg) = rx.recv().await {           
-                corutine_message_log.lock().unwrap().push(Message::user(&msg));
-                let mut cloned = corutine_message_log.lock().unwrap().clone();
+            while (!*corutine_stop_token.lock().await) && let Some(msg) = rx.recv().await {           
+                let message = Message::user(&msg);
+                corutine_storage.lock().await.append_message(&message).await.unwrap();
+                corutine_message_log.lock().await.push(message);
+                let mut cloned = corutine_message_log.lock().await.clone();
 
                 let req = PromptRequest::new(&agent, msg)
                     .with_history(&mut cloned)
                     .multi_turn(100);
                 let resp = req.await.unwrap();
                 println!("{resp}");
-                
-                corutine_message_log.lock().unwrap().push(Message::assistant(resp));
+                let answer = Message::assistant(resp);
+                corutine_storage.lock().await.append_message(&answer).await.unwrap();
+                corutine_message_log.lock().await.push(answer);
             }
         });
 
@@ -94,7 +100,7 @@ async fn create_mcp_tools(config: &config::Mcp) -> (Vec<(rmcp::model::Tool, rmcp
 #[async_trait]
 impl LLMChat for OllamaChat {
     async fn get_all_messages(&self) -> Result<Vec<Message>, crate::chat::ChatError> {
-        let lock = self.messages_log.lock().unwrap();
+        let lock = self.messages_log.lock().await;
         return Ok(lock.to_vec());
     }
 
@@ -104,7 +110,7 @@ impl LLMChat for OllamaChat {
     }
 
     async fn stop_generation(&mut self) -> Result<(), crate::chat::ChatError> {
-        *self.stop_token.lock().unwrap() = true;
+        *self.stop_token.lock().await = true;
         while !self.chat_task.is_finished() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -113,34 +119,6 @@ impl LLMChat for OllamaChat {
 
     async fn archive_chat(&mut self) -> Result<(), crate::chat::ChatError> {
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use crate::{chat::LLMChat, config::{self, McpConfig}, ollama::OllamaChat};
-
-
-    #[tokio::test]
-    async fn test() {
-        let mcp = vec![
-            McpConfig::Local(config::LocalConfig {
-                command: "npx".to_string(),
-                args: vec![
-                    "-y".to_string(),
-                    "@modelcontextprotocol/server-filesystem".to_string(),
-                    ".".to_string(),
-                ]
-            })
-        ];
-        let mut chat = OllamaChat::new("gpt-oss".to_string(), mcp);
-        let _ = chat.send_message("List all files in current directory not recourcive".to_string()).await;
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        let _ = chat.stop_generation().await;
-        let messages = chat.get_all_messages().await.unwrap();
-        println!("{:?}", messages)
     }
 }
 

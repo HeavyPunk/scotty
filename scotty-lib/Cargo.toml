@@ -9,4 +9,5 @@ rig-core = "0.19.0"
 tokio = { version = "1", features = ["full"] }
 serde_json = "1.0"
 async-trait = "0.1"
-redis = "0.32"
+redis = { version = "0.32", features = ["r2d2"] }
+r2d2 = "0.8"

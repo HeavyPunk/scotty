@@ -4,7 +4,23 @@ use serde::Deserialize;
 pub struct Config {
     pub workers: WorkersConfig,
     pub amqp_connection_string: &'static str,
+    pub redis_connection_string: &'static str,
     pub mcp: Mcp,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            workers: WorkersConfig {
+                moira: WorkerConfig {
+                    pool_size: 1
+                }
+            },
+            amqp_connection_string: Default::default(),
+            redis_connection_string: Default::default(),
+            mcp: Default::default()
+        }
+    }
 }
 
 pub type Mcp = Vec<McpConfig>;

@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use amiquip::{Connection, ConsumerMessage, ConsumerOptions, Delivery, QueueDeclareOptions};
-use scotty_lib::{tasks::CreateMoiraTaskPayload};
+use scotty_lib::{redis::{RedisConnectionPool, RedisLlmChatStorage}, tasks::CreateMoiraTaskPayload};
 use chat::LLMChatCollection;
 use ollama::OllamaChat;
 use tokio::sync::{mpsc::{self, Receiver}, Mutex};
 
-use crate::config::{Config, Mcp, McpConfig, WorkerConfig, WorkersConfig};
+use crate::config::{Config, McpConfig, WorkerConfig, WorkersConfig};
 mod chat;
 mod ollama;
 mod config;
@@ -20,6 +20,7 @@ async fn main() {
             }
         },
         amqp_connection_string: "amqp://guest:guest@localhost:5672",
+        redis_connection_string: "redis://127.0.0.1",
         mcp: vec![McpConfig::Local(config::LocalConfig {
             command: "npx".to_string(),
             args: vec![
@@ -31,13 +32,15 @@ async fn main() {
         )],
     };
 
+    let redis_connection_pool = RedisConnectionPool::new(config.redis_connection_string.to_string());
+
     let chat_collection = Arc::new(Mutex::new(LLMChatCollection::<String>::new()));
 
-    run_moira_worker(&config, chat_collection.clone()).await;
+    run_moira_worker(&config, chat_collection.clone(), redis_connection_pool.clone()).await;
     println!("Out");
 }
 
-async fn run_moira_worker(config: &Config, chat_collection: Arc<Mutex<LLMChatCollection<String>>>) {
+async fn run_moira_worker(config: &Config, chat_collection: Arc<Mutex<LLMChatCollection<String>>>, connection_pool: RedisConnectionPool) {
     let mut connection = Connection::insecure_open(&config.amqp_connection_string).unwrap();
     let channel = connection.open_channel(None).unwrap();
     let queue = channel.queue_declare("moira-alerts", QueueDeclareOptions::default()).unwrap();
@@ -51,8 +54,9 @@ async fn run_moira_worker(config: &Config, chat_collection: Arc<Mutex<LLMChatCol
         senders.push(tx);
         println!("Start worker [Moira] {i}");
         let config = config.clone();
+        let connection_pool = connection_pool.clone();
         tokio::spawn(async move {
-            worker_job(chat_collection, rx, &config.mcp).await
+            worker_job(chat_collection, rx, &config, connection_pool).await
         });
     }
 
@@ -70,32 +74,32 @@ async fn run_moira_worker(config: &Config, chat_collection: Arc<Mutex<LLMChatCol
     }
 }
 
-async fn worker_job(chat_collection: Arc<Mutex<LLMChatCollection<String>>>, mut message: Receiver<Delivery>, mcp_tools: &Mcp) {
+async fn worker_job(chat_collection: Arc<Mutex<LLMChatCollection<String>>>, mut message: Receiver<Delivery>, config: &Config, connection_pool: RedisConnectionPool) {
     while let Some(delivery) = message.recv().await {
         println!("Fetched message");
         let body = serde_json::from_slice::<CreateMoiraTaskPayload>(&delivery.body).unwrap();
         let mut chat_collection = chat_collection.lock().await;
-        observe_alert(&mut chat_collection, &body, mcp_tools).await
+        observe_alert(&mut chat_collection, &body, config, &connection_pool).await
     }
 }
 
-async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &CreateMoiraTaskPayload, mcp_tools: &Mcp) {
+async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &CreateMoiraTaskPayload, config: &Config, connection_pool: &RedisConnectionPool) {
     let chat = match chat_collection.find_chat(&alert.trigger.id) {
         Some(chat) => chat,
         None => {
-            let chat = OllamaChat::new("gpt-oss".to_string(), (*mcp_tools).clone());
+            let chat = OllamaChat::new("gpt-oss".to_string(), (*config.mcp).to_vec(), RedisLlmChatStorage::new(alert.trigger.id.clone(), connection_pool.get_pool()));
             chat_collection.add_chat(alert.trigger.id.clone(), Box::new(chat));
             chat_collection.find_chat(&alert.trigger.id).unwrap()
         },
     };
     if alert.events.iter().map(|e| if e.state == "OK" {true} else {false}).reduce(|acc, e| acc & e).unwrap() {
         println!("Stoping LLM");
-        let _ = chat.stop_generation().await;
-        let _ = chat.archive_chat().await;
+        chat.stop_generation().await.unwrap();
+        chat.archive_chat().await.unwrap();
         chat_collection.remove_chat(&alert.trigger.id);
     } else {
         println!("Try send to LLM {:?}", alert);
-        let _ = chat.send_message(format!("Look at the serialized Moira alert: ```{:?}``` \n Use MCP tools in context to resolve alert reason.", alert)).await;
+        chat.send_message(format!("Look at the serialized Moira alert: ```{:?}``` \n Use MCP tools in context to resolve alert reason.", alert)).await.unwrap();
     }
 }
 
@@ -103,12 +107,10 @@ async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &
 mod tests {
     use std::time::Duration;
 
-    use rig::{client::CompletionClient, completion::{Chat, ToolDefinition}, providers::ollama::{self, Client}};
-    use rmcp::{transport::TokioChildProcess, ServiceExt as _};
-    use scotty_lib::tasks::{CreateMoiraTaskPayload, MoiraEvent, MoiraTrigger};
-    use crate::chat::LLMChatCollection;
+    use rig::{client::CompletionClient, completion::ToolDefinition, providers::ollama::{self}};
+    use scotty_lib::{redis::RedisConnectionPool, tasks::{CreateMoiraTaskPayload, MoiraEvent, MoiraTrigger}};
+    use crate::{chat::LLMChatCollection, config::Config};
     use serde_json::json;
-    use tokio::process::Command;
 
     use crate::observe_alert;
 
@@ -131,13 +133,15 @@ mod tests {
                 old_state: "OK".to_string(),
             }]
         };
+        let config = Config::default();
+        let connection_pool = RedisConnectionPool::new("redis://127.0.0.1/".to_string());
 
-        observe_alert(&mut chat_collection, &alert, &vec![]).await;
+        observe_alert(&mut chat_collection, &alert, &config, &connection_pool).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
 
         alert.events[0].state = "OK".to_string();
         alert.events[0].old_state = "ERROR".to_string();
-        observe_alert(&mut chat_collection, &alert, &vec![]).await;
+        observe_alert(&mut chat_collection, &alert, &config, &connection_pool).await;
         
         let res = chat_collection.find_chat(&"kubernetes-pod".to_string()).unwrap();
         let messages = res.get_all_messages().await.unwrap();

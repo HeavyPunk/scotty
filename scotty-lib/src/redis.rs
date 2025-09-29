@@ -1,17 +1,37 @@
 use async_trait::async_trait;
+use r2d2::Pool;
 use redis::{Client, Commands as _, RedisError};
 use rig::message::Message;
 
 use crate::storage::{LLMChatStorage, StorageError};
 
 pub struct RedisLlmChatStorage {
-    conn_string: String
+    id: String,
+    pool: Pool<Client>
+}
+
+#[derive(Clone)]
+pub struct RedisConnectionPool {
+    pool: Pool<Client>,
+}
+
+impl RedisConnectionPool {
+    pub fn new(conn_string: String) -> Self {
+        let client = redis::Client::open(conn_string).unwrap();
+        let pool = r2d2::Pool::builder().build(client).unwrap();
+        Self { pool }
+    }
+
+    pub fn get_pool(&self) -> Pool<Client> {
+        self.pool.clone()
+    }
 }
 
 impl RedisLlmChatStorage {
-    pub fn new(conn_string: String) -> Self {
+    pub fn new(id: String, pool: Pool<Client>) -> Self {
         Self {
-            conn_string
+            id,
+            pool,
         }
     }
 }
@@ -28,16 +48,22 @@ impl From<serde_json::Error> for StorageError {
     }
 }
 
+impl From<r2d2::Error> for StorageError {
+    fn from(value: r2d2::Error) -> Self {
+        Self::R2D2Error(value.to_string())
+    }
+}
+
 #[async_trait]
 impl LLMChatStorage for RedisLlmChatStorage {
 
-    async fn save_chat_history(&mut self, id: String, messages: &Vec<Message>) -> Result<(), StorageError> {
+    async fn save_chat_history(&mut self, messages: &Vec<Message>) -> Result<(), StorageError> {
         if messages.len() == 0 {
             return Ok(());
         }
-        let client = Client::open(self.conn_string.clone())?;
-        let mut conn = client.get_connection()?;
-        let chat_key = make_chat_key(&id);
+        let mut conn = self.pool.get()?;
+
+        let chat_key = make_chat_key(&self.id);
         let mut mes_log = vec![];
         for m in messages.iter() {
             let serialized = serde_json::to_string(m)?;
@@ -52,11 +78,10 @@ impl LLMChatStorage for RedisLlmChatStorage {
         Ok(())
     }
 
-    async fn append_message(&mut self, id: String, message: &Message) -> Result<(), StorageError> {
+    async fn append_message(&mut self, message: &Message) -> Result<(), StorageError> {
         let serialized = serde_json::to_string(message)?;
-        let chat_key = make_chat_key(&id);
-        let client = Client::open(self.conn_string.clone())?;
-        let mut conn = client.get_connection()?;
+        let chat_key = make_chat_key(&self.id);
+        let mut conn = self.pool.get()?;
 
         //TODO: make check and write at one atomic operation
         let m: Vec<String> = conn.lrange(chat_key.clone(), -1, -1)?;
@@ -85,10 +110,9 @@ impl LLMChatStorage for RedisLlmChatStorage {
         }
     }
     
-    async fn get_chat_history(&self, id: String) -> Result<Vec<Message>, StorageError> {
-        let client = Client::open(self.conn_string.clone())?;
-        let mut conn = client.get_connection()?;
-        let chat_key = make_chat_key(&id);
+    async fn get_chat_history(&self) -> Result<Vec<Message>, StorageError> {
+        let mut conn = self.pool.get()?;
+        let chat_key = make_chat_key(&self.id);
         let list: Vec<String> = conn.lrange(chat_key, 0, -1)?;
         let mut res = Vec::new();
         for m in list {
@@ -99,8 +123,7 @@ impl LLMChatStorage for RedisLlmChatStorage {
     }
 
     async fn get_all_chats(&self) -> Result<Vec<String>, StorageError> {
-        let client = Client::open(self.conn_string.clone())?;
-        let mut conn = client.get_connection()?;
+        let mut conn = self.pool.get()?;
         let mut cursor: u64 = 0;
         let mut chat_ids = Vec::new();
         loop {
@@ -125,8 +148,7 @@ impl LLMChatStorage for RedisLlmChatStorage {
     }
 
     async fn clear(&mut self) -> Result<(), StorageError> {
-        let client = Client::open(self.conn_string.clone())?;
-        let mut conn = client.get_connection()?;
+        let mut conn = self.pool.get()?;
         let keys: Vec<String> = redis::cmd("KEYS")
             .arg("chat:*")
             .query(&mut conn)?;
@@ -145,31 +167,36 @@ fn make_chat_key(id: &String) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ::redis::Client;
     use rig::message::Message;
 
-    use crate::{redis::RedisLlmChatStorage, storage::{LLMChatStorage, StorageError}};
+    use crate::{redis::{self, RedisLlmChatStorage}, storage::{LLMChatStorage, StorageError}};
 
 
     #[tokio::test]
     async fn test_push_all_history() {
-        let mut storage = RedisLlmChatStorage::new("redis://127.0.0.1/".to_string());
+        let client = Client::open("redis://127.0.0.1/").unwrap();
+        let pool = r2d2::Pool::builder().build(client).unwrap();
+        let id = "1".to_string();
+        let mut storage = RedisLlmChatStorage::new(id, pool.clone());
         assert_eq!(storage.clear().await, Ok(()));
 
-        let id = "1".to_string();
         let messages = vec![
             Message::user("First user message"),
             Message::assistant("Answer"),
             Message::user("Second user message"),
         ];
-        let res = storage.save_chat_history(id, &messages).await;
+        let res = storage.save_chat_history(&messages).await;
         assert_eq!(res, Ok(()));
 
         let id = "2".to_string();
-        let res = storage.append_message(id, &Message::assistant("Answer")).await;
+        let mut storage = RedisLlmChatStorage::new(id, pool.clone());
+        let res = storage.append_message(&Message::assistant("Answer")).await;
         assert_eq!(res, Ok(()));
 
         let id = "1".to_string();
-        let messages = storage.get_chat_history(id).await;
+        let mut storage = RedisLlmChatStorage::new(id, pool);
+        let messages = storage.get_chat_history().await;
         assert_eq!(messages, Ok(vec![
             Message::user("First user message"),
             Message::assistant("Answer"),
@@ -183,13 +210,15 @@ mod tests {
     }
 
     async fn test_append_message(start_messages: Vec<Message>, new_mes: Message) -> Result<(), StorageError> {
-        let mut storage = RedisLlmChatStorage::new("redis://127.0.0.1/".to_string());
+        let client = Client::open("redis://127.0.0.1/").unwrap();
+        let pool = r2d2::Pool::builder().build(client).unwrap();
+        let id = "1".to_string();
+        let mut storage = RedisLlmChatStorage::new(id, pool);
         storage.clear().await?;
 
-        let id = "1".to_string();
-        storage.save_chat_history(id.clone(), &start_messages).await?;
+        storage.save_chat_history(&start_messages).await?;
 
-        let result = storage.append_message(id, &new_mes).await?;
+        let result = storage.append_message(&new_mes).await?;
 
         storage.clear().await?;
         return Ok(result);
