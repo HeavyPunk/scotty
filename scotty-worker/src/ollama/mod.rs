@@ -1,7 +1,7 @@
 use std::{sync::{Arc}, time::Duration};
 
 use async_trait::async_trait;
-use rig::{agent::PromptRequest, client::CompletionClient, message::Message, providers::ollama::Client};
+use rig::{agent::PromptRequest, client::CompletionClient, message::Message, providers::ollama::Client, vector_store::VectorStoreIndexDyn};
 use rmcp::{model::InitializeRequestParam, service::RunningService, transport::{SseClientTransport, TokioChildProcess}, RoleClient, ServiceExt as _};
 use scotty_lib::storage::LLMChatStorage;
 use tokio::{process::Command, sync::{mpsc::{self, Sender}, Mutex}, task::JoinHandle};
@@ -16,18 +16,22 @@ pub struct OllamaChat {
 }
 
 impl OllamaChat {
-    pub fn new<Storage: LLMChatStorage + 'static>(model: String, mcp: config::Mcp, storage: Storage) -> Self {
+    pub fn new(
+        model: String,
+        mcp: config::Mcp,
+        mut storage: impl LLMChatStorage + 'static,
+        vector_store: impl VectorStoreIndexDyn + 'static
+    ) -> Self {
         let (tx, mut rx) = mpsc::channel::<String>(100);
         let message_log = Arc::new(Mutex::new(vec![]));
         let corutine_message_log = message_log.clone();
         let stop_token = Arc::new(Mutex::new(false));
         let corutine_stop_token = stop_token.clone();
-        let storage = Arc::new(Mutex::new(storage));
-        let corutine_storage = storage.clone();
         let task = tokio::spawn(async move {
             let ollama = Client::new();
             let mcp_tools = create_mcp_tools(&mcp).await;
             let mut agent = ollama.agent(&model)
+                .dynamic_context(5, vector_store)
                 .temperature(0.5)
                 .preamble("You - automatic engineer who reacts on alerts from Moira alerting system. You should use tools via MCP(model-context-protocol) to resolve alert reason.");
             for tool in mcp_tools.0 {
@@ -36,7 +40,7 @@ impl OllamaChat {
             let agent = agent.build();
             while (!*corutine_stop_token.lock().await) && let Some(msg) = rx.recv().await {           
                 let message = Message::user(&msg);
-                corutine_storage.lock().await.append_message(&message).await.unwrap();
+                storage.append_message(&message).await.unwrap();
                 corutine_message_log.lock().await.push(message);
                 let mut cloned = corutine_message_log.lock().await.clone();
 
@@ -46,7 +50,7 @@ impl OllamaChat {
                 let resp = req.await.unwrap();
                 println!("{resp}");
                 let answer = Message::assistant(resp);
-                corutine_storage.lock().await.append_message(&answer).await.unwrap();
+                storage.append_message(&answer).await.unwrap();
                 corutine_message_log.lock().await.push(answer);
             }
         });
@@ -67,20 +71,20 @@ async fn create_mcp_tools(config: &config::Mcp) -> (Vec<(rmcp::model::Tool, rmcp
     for config_tool in config {
         match config_tool {
             McpConfig::Remote(remote_config) => {
-                let transport = SseClientTransport::start(remote_config.url.clone()).await.unwrap();
-                let client_info = rmcp::model::ClientInfo {
-                    protocol_version: Default::default(),
-                    capabilities: Default::default(),
-                    client_info: rmcp::model::Implementation {
-                        name: "scotty-client".to_string(),
-                        version: "0.1".to_string(),
-                    }
-                };
-                let service = client_info.serve(transport).await.unwrap();
-                for tool in service.list_all_tools().await.unwrap() {
-                    tools.push((tool, service.clone()));
-                }
-                remote_handlers.push(service);
+                // let transport = SseClientTransport::start(remote_config.url.clone()).await.unwrap();
+                // let client_info = rmcp::model::ClientInfo {
+                //     protocol_version: Default::default(),
+                //     capabilities: Default::default(),
+                //     client_info: rmcp::model::Implementation {
+                //         name: "scotty-client".to_string(),
+                //         version: "0.1".to_string(),
+                //     }
+                // };
+                // let service = client_info.serve(transport).await.unwrap();
+                // for tool in service.list_all_tools().await.unwrap() {
+                //     tools.push((tool, service.clone()));
+                // }
+                // remote_handlers.push(service);
             },
             McpConfig::Local(local_config) => {
                 let mut cmd = Command::new(local_config.command.clone());

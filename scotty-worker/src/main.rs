@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use amiquip::{Connection, ConsumerMessage, ConsumerOptions, Delivery, QueueDeclareOptions};
-use scotty_lib::{redis::{RedisConnectionPool, RedisLlmChatStorage}, tasks::CreateMoiraTaskPayload};
+use rig_postgres::PostgresVectorStore;
+use scotty_lib::{rag::{make_ollama_embedding_model, make_pgvector_pool, make_pgvector_vector_store}, redis::{RedisConnectionPool, RedisLlmChatStorage}, tasks::CreateMoiraTaskPayload};
 use chat::LLMChatCollection;
 use ollama::OllamaChat;
 use tokio::sync::{mpsc::{self, Receiver}, Mutex};
 
-use crate::config::{Config, McpConfig, WorkerConfig, WorkersConfig};
+use crate::config::{Config, McpConfig, Rag, WorkerConfig, WorkersConfig};
 mod chat;
 mod ollama;
 mod config;
@@ -18,6 +19,11 @@ async fn main() {
             moira: WorkerConfig {
                 pool_size: 1
             }
+        },
+        rag: Rag {
+            embedding_model: "mxbai-embed-large".to_string(),
+            pool_size: 10,
+            connection_string: "postgresql://postgres:example@localhost:5432/mydatabase".to_string(),
         },
         amqp_connection_string: "amqp://guest:guest@localhost:5672",
         redis_connection_string: "redis://127.0.0.1",
@@ -83,11 +89,19 @@ async fn worker_job(chat_collection: Arc<Mutex<LLMChatCollection<String>>>, mut 
     }
 }
 
-async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &CreateMoiraTaskPayload, config: &Config, connection_pool: &RedisConnectionPool) {
+async fn observe_alert(chat_collection: &mut LLMChatCollection<String>, alert: &CreateMoiraTaskPayload, config: &Config, connection_pool: &RedisConnectionPool, ) {
     let chat = match chat_collection.find_chat(&alert.trigger.id) {
         Some(chat) => chat,
         None => {
-            let chat = OllamaChat::new("gpt-oss".to_string(), (*config.mcp).to_vec(), RedisLlmChatStorage::new(alert.trigger.id.clone(), connection_pool.get_pool()));
+            let embedding_model = make_ollama_embedding_model(config.rag.embedding_model.clone());
+            let embedding_pool = make_pgvector_pool(config.rag.pool_size, &config.rag.connection_string).await;
+            let vector_store = make_pgvector_vector_store(embedding_model, embedding_pool);
+            let chat = OllamaChat::new(
+                "gpt-oss".to_string(),
+                (*config.mcp).to_vec(),
+                RedisLlmChatStorage::new(alert.trigger.id.clone(), connection_pool.get_pool()),
+                vector_store
+            );
             chat_collection.add_chat(alert.trigger.id.clone(), Box::new(chat));
             chat_collection.find_chat(&alert.trigger.id).unwrap()
         },

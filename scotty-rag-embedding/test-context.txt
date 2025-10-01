@@ -1,0 +1,1 @@
+To fix file system related alerts you should just list all files in the current working directory (by default is "scotty-lib") non-recoursive

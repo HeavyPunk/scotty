@@ -6,13 +6,14 @@ edition = "2024"
 [dependencies]
 scotty-lib = { path = "../scotty-lib" }
 
-rig-core = { version = "0.19.0", features = [
+rig-core = { version = "0.21.0", features = [
   "rmcp",
 ]}
+rig-postgres = "0.1.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
-rmcp = { version = "0.5", features = [
+rmcp = { version = "0.6", features = [
   "client",
   "transport-sse-client",
   "reqwest",

@@ -5,7 +5,9 @@ edition = "2024"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-rig-core = "0.19.0"
+rig-core = "0.21.0"
+rig-postgres = "0.1.21"
+sqlx = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde_json = "1.0"
 async-trait = "0.1"

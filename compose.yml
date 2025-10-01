@@ -24,6 +24,13 @@ services:
     ports:
       - "6379:6379"
 
+  postges-vector-storage:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_PASSWORD: example
+    ports:
+      - "5432:5432"
+
 volumes:
   ollama:
 
