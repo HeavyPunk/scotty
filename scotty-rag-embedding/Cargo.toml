@@ -8,6 +8,9 @@ scotty-lib = { path = "../scotty-lib" }
 rig-core = "0.21.0"
 rig-postgres = "0.1.21"
 sqlx = "0.8"
+clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+toml = "0.9"
 tokio = { version = "1", features = ["full"] }
+humantime-serde = "1.1"
 

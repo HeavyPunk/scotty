@@ -1,0 +1,16 @@
+amqp_connection_string = "amqp://guest:guest@localhost:5672"
+redis_connection_string = "redis://127.0.0.1"
+
+[workers.moira]
+pool_size = 1
+
+[rag]
+embedding_model = "mxbai-embed-large"
+pool_size = 10
+connection_string = "postgresql://postgres:example@localhost:5432/mydatabase"
+
+[[mcp]]
+type = "Local"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+

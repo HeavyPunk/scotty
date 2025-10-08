@@ -20,6 +20,14 @@
             "program": "${workspaceFolder}/target/debug/scotty-worker",
             "mode": "debug",
             "stopOnEntry": false
+        },
+        {
+            "name": "[Rag] Debug",
+            "type": "codelldb",
+            "args": ["--config-path", "./config.toml"],
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}/target/debug/scotty-rag-embedding"
         }
     ]
 }

@@ -1,0 +1,10 @@
+postgres_connection_string = "postgresql://postgres:example@localhost:5432/mydatabase"
+
+[model]
+model = "mxbai-embed-large"
+
+[[sources]]
+type = "Txt"
+settings = { indexing_interval = "10s" }
+file_path = "./test-context.txt"
+

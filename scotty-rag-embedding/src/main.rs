@@ -1,31 +1,27 @@
 use std::{path::PathBuf, time::Duration};
+use clap::Parser;
 use rig::{client::EmbeddingsClient, embeddings::EmbeddingsBuilder, providers::ollama};
 use rig_postgres::PostgresVectorStore;
 use rig::vector_store::InsertDocuments;
 use sqlx::postgres::PgPoolOptions;
 
-use crate::config::{Config, Model, Source, SourceSettings, TxtSource};
+use crate::config::{Config, Source};
 use std::fs;
 
 mod config;
 
+#[derive(clap::Parser, Debug)]
+struct Args {
+    #[arg(short, long)]
+    config_path: PathBuf,
+}
+
 #[tokio::main]
 async fn main() {
-    let config = Config {
-        postgres_connection_string: "postgresql://postgres:example@localhost:5432/mydatabase".to_string(),
-        model: Model {
-            model: "mxbai-embed-large".to_string(),
-
-        },
-        sources: vec![
-            Source::Txt(TxtSource {
-                settings: SourceSettings {
-                    indexing_interval: Duration::from_secs(10)
-                },
-                file_path: PathBuf::from("./test-context.txt")
-            }),
-        ],
-    };
+    let args = Args::parse();
+    let config = std::fs::read_to_string(&args.config_path)
+        .expect("Failed to read config file");
+    let config = toml::from_str::<Config>(&config).expect("Failed to deserialize config");
 
     let model = ollama::Client::new();
     let model = model.embedding_model(&config.model.model);
@@ -70,5 +66,4 @@ async fn main() {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
-
 }

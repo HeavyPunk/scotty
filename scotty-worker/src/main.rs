@@ -1,42 +1,30 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use amiquip::{Connection, ConsumerMessage, ConsumerOptions, Delivery, QueueDeclareOptions};
-use rig_postgres::PostgresVectorStore;
+use clap::Parser;
 use scotty_lib::{rag::{make_ollama_embedding_model, make_pgvector_pool, make_pgvector_vector_store}, redis::{RedisConnectionPool, RedisLlmChatStorage}, tasks::CreateMoiraTaskPayload};
 use chat::LLMChatCollection;
 use ollama::OllamaChat;
 use tokio::sync::{mpsc::{self, Receiver}, Mutex};
 
-use crate::config::{Config, McpConfig, Rag, WorkerConfig, WorkersConfig};
+use crate::config::Config;
 mod chat;
 mod ollama;
 mod config;
 
+#[derive(clap::Parser, Debug)]
+struct Args {
+    #[arg(short, long)]
+    config_path: PathBuf,
+}
+
 #[tokio::main]
 async fn main() {
-    let config = Config {
-        workers: WorkersConfig {
-            moira: WorkerConfig {
-                pool_size: 1
-            }
-        },
-        rag: Rag {
-            embedding_model: "mxbai-embed-large".to_string(),
-            pool_size: 10,
-            connection_string: "postgresql://postgres:example@localhost:5432/mydatabase".to_string(),
-        },
-        amqp_connection_string: "amqp://guest:guest@localhost:5672",
-        redis_connection_string: "redis://127.0.0.1",
-        mcp: vec![McpConfig::Local(config::LocalConfig {
-            command: "npx".to_string(),
-            args: vec![
-                "-y".to_string(),
-                "@modelcontextprotocol/server-filesystem".to_string(),
-                ".".to_string(),
-            ]
-        }
-        )],
-    };
+    let args = Args::parse();
+    let config = std::fs::read_to_string(&args.config_path)
+        .expect("Failed to read config file");
+    let config = toml::from_str::<Config>(&config).expect("Failed to deserialize config");
+    println!("{:?}", config);
 
     let redis_connection_pool = RedisConnectionPool::new(config.redis_connection_string.to_string());
 

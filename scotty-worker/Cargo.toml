@@ -22,3 +22,6 @@ rmcp = { version = "0.6", features = [
 reqwest = "0.12"
 amiquip = { version = "0.4", default-features = false }
 async-trait = "0.1"
+clap = { version = "4.5", features = ["derive"] }
+toml = "0.9"
+humantime-serde = "1.1"

@@ -3,8 +3,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Config {
     pub workers: WorkersConfig,
-    pub amqp_connection_string: &'static str,
-    pub redis_connection_string: &'static str,
+    pub amqp_connection_string: String,
+    pub redis_connection_string: String,
     pub rag: Rag,
     pub mcp: Mcp,
 }
@@ -39,7 +39,7 @@ pub struct Rag {
 pub type Mcp = Vec<McpConfig>;
 
 #[derive(Debug, Clone, serde::Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "type")]
 pub enum McpConfig {
     Remote(RemoteConfig),
     Local(LocalConfig),

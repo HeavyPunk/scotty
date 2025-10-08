@@ -5,5 +5,5 @@ pub struct Config {
 
 #[derive(serde::Deserialize)]
 pub struct RabbitMq {
-    pub ampq_connection_string: String
+    pub amqp_connection_string: String
 }

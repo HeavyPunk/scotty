@@ -15,6 +15,7 @@ pub struct Model {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
 pub enum Source {
     Http(HttpSource),
     Txt(TxtSource),
@@ -22,6 +23,7 @@ pub enum Source {
 
 #[derive(Debug, Deserialize)]
 pub struct SourceSettings {
+    #[serde(with = "humantime_serde")]
     pub indexing_interval: Duration,
 }
 
