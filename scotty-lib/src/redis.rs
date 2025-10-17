@@ -3,7 +3,7 @@ use r2d2::Pool;
 use redis::{Client, Commands as _, RedisError};
 use rig::message::Message;
 
-use crate::storage::{LLMChatStorage, StorageError};
+use crate::storage::{ChatMetadata, ChatState, LLMChatStorage, StorageError};
 
 pub struct RedisLlmChatStorage {
     id: String,
@@ -63,7 +63,7 @@ impl LLMChatStorage for RedisLlmChatStorage {
         }
         let mut conn = self.pool.get()?;
 
-        let chat_key = make_chat_key(&self.id);
+        let chat_key = make_chat_history_key(&self.id);
         let mut mes_log = vec![];
         for m in messages.iter() {
             let serialized = serde_json::to_string(m)?;
@@ -80,7 +80,7 @@ impl LLMChatStorage for RedisLlmChatStorage {
 
     async fn append_message(&mut self, message: &Message) -> Result<(), StorageError> {
         let serialized = serde_json::to_string(message)?;
-        let chat_key = make_chat_key(&self.id);
+        let chat_key = make_chat_history_key(&self.id);
         let mut conn = self.pool.get()?;
 
         //TODO: make check and write at one atomic operation
@@ -112,7 +112,7 @@ impl LLMChatStorage for RedisLlmChatStorage {
     
     async fn get_chat_history(&self) -> Result<Vec<Message>, StorageError> {
         let mut conn = self.pool.get()?;
-        let chat_key = make_chat_key(&self.id);
+        let chat_key = make_chat_history_key(&self.id);
         let list: Vec<String> = conn.lrange(chat_key, 0, -1)?;
         let mut res = Vec::new();
         for m in list {
@@ -130,7 +130,7 @@ impl LLMChatStorage for RedisLlmChatStorage {
             let (next_cursor, keys): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("MATCH")
-                .arg("chat:*")
+                .arg("chat-history:*")
                 .arg("COUNT")
                 .arg(100)
                 .query(&mut conn)?;
@@ -147,10 +147,45 @@ impl LLMChatStorage for RedisLlmChatStorage {
         Ok(chat_ids)
     }
 
+    async fn get_chat_metadata(&self) -> Result<ChatMetadata, StorageError> {
+        let chat_metadata_key = make_chat_metadata_key(&self.id);
+        let mut conn = self.pool.get()?;
+        let metadata: Option<String> = conn.get(&chat_metadata_key)?;
+        let metadata = match metadata {
+            Some(m) => serde_json::from_str::<ChatMetadata>(&m)?,
+            None => {
+                //TODO: make it in transaction
+                let metadata = ChatMetadata { chat_state: ChatState::Ready };
+                let metadata_serialized = serde_json::to_string(&metadata)?;
+                let _: () = conn.set(&chat_metadata_key, metadata_serialized)?;
+                metadata
+            },
+        };
+        return Ok(metadata);
+    }
+
+    async fn update_chat_metadata(&mut self, metadata: &ChatMetadata) -> Result<(), StorageError> {
+        let chat_metadata_key = make_chat_metadata_key(&self.id);
+        let mut conn = self.pool.get()?;
+        let metadata_serialized = serde_json::to_string(&metadata)?;
+        let _: () = redis::transaction(&mut conn, &[&chat_metadata_key], |con, pipe| {
+            let current: Vec<String> = pipe.get(&chat_metadata_key).query(con).unwrap();
+            let current = current.first().unwrap();
+            let current = serde_json::from_str::<ChatMetadata>(&current).unwrap();
+            if resolve_chat_metadata_statemachine(&current, &metadata) {
+                return pipe
+                    .set(&chat_metadata_key, &metadata_serialized).ignore()
+                    .query(con);
+            }
+            return pipe.ping().query(con);
+        })?;
+        Ok(())
+    }
+
     async fn clear(&mut self) -> Result<(), StorageError> {
         let mut conn = self.pool.get()?;
         let keys: Vec<String> = redis::cmd("KEYS")
-            .arg("chat:*")
+            .arg("chat-history:*")
             .query(&mut conn)?;
         if !keys.is_empty() {
             let _: () = redis::cmd("DEL")
@@ -161,8 +196,34 @@ impl LLMChatStorage for RedisLlmChatStorage {
     }
 }
 
-fn make_chat_key(id: &String) -> String {
-    return format!("chat:{id}");
+fn make_chat_history_key(id: &String) -> String {
+    return format!("chat-history:{id}");
+}
+
+fn make_chat_metadata_key(id: &String) -> String {
+    return format!("chat-metadata:{id}")
+}
+
+
+fn resolve_chat_metadata_statemachine(current: &ChatMetadata, new: &ChatMetadata) -> bool {
+    match (&current.chat_state, &new.chat_state) {
+        (ChatState::Ready, ChatState::Ready) => true,
+        (ChatState::Ready, ChatState::Working) => true,
+        (ChatState::Ready, ChatState::Stopped) => false,
+        (ChatState::Ready, ChatState::Archived) => true,
+        (ChatState::Working, ChatState::Ready) => true,
+        (ChatState::Working, ChatState::Working) => true,
+        (ChatState::Working, ChatState::Stopped) => true,
+        (ChatState::Working, ChatState::Archived) => false,
+        (ChatState::Stopped, ChatState::Ready) => false,
+        (ChatState::Stopped, ChatState::Working) => true,
+        (ChatState::Stopped, ChatState::Stopped) => true,
+        (ChatState::Stopped, ChatState::Archived) => true,
+        (ChatState::Archived, ChatState::Ready) => false,
+        (ChatState::Archived, ChatState::Working) => false,
+        (ChatState::Archived, ChatState::Stopped) => false,
+        (ChatState::Archived, ChatState::Archived) => false,
+    }
 }
 
 #[cfg(test)]
@@ -170,7 +231,7 @@ mod tests {
     use ::redis::Client;
     use rig::message::Message;
 
-    use crate::{redis::{self, RedisLlmChatStorage}, storage::{LLMChatStorage, StorageError}};
+    use crate::{redis::RedisLlmChatStorage, storage::{LLMChatStorage, StorageError}};
 
 
     #[tokio::test]

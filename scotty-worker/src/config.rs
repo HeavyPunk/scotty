@@ -5,6 +5,7 @@ pub struct Config {
     pub workers: WorkersConfig,
     pub amqp_connection_string: String,
     pub redis_connection_string: String,
+    pub model: String,
     pub rag: Rag,
     pub mcp: Mcp,
 }
@@ -22,6 +23,7 @@ impl Default for Config {
                 connection_string: "".to_string(),
                 pool_size: 0,
             },
+            model: Default::default(),
             amqp_connection_string: Default::default(),
             redis_connection_string: Default::default(),
             mcp: Default::default()

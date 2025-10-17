@@ -7,7 +7,7 @@
         {
             "name": "[Worker] Debug",
             "type": "codelldb",
-            "args": [],
+            "args": ["--config-path", "${workspaceFolder}/scotty-worker/config.toml"],
             "request": "launch",
             "mode": "debug",
             "program": "${workspaceFolder}/target/debug/scotty-worker"
