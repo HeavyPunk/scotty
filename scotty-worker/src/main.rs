@@ -3,13 +3,15 @@ use std::path::PathBuf;
 use amiquip::{Connection, ConsumerMessage, ConsumerOptions, Delivery, QueueDeclareOptions};
 use clap::Parser;
 use rig::message::Message;
-use scotty_lib::{rag::{make_ollama_embedding_model, make_pgvector_pool, make_pgvector_vector_store}, redis::{RedisConnectionPool, RedisLlmChatStorage}, tasks::CreateMoiraTaskPayload};
+use scotty_lib::{rag::{make_ollama_embedding_model, make_pgvector_pool, make_pgvector_vector_store}, redis::{RedisConnectionPool, RedisLlmChatStorage}, storage::LLMChatStorage, tasks::CreateMoiraTaskPayload};
 use tokio::sync::mpsc::{self, Receiver};
 
-use crate::{config::Config, ollama::stateless::OllamaChat, stateless_chat::StatelessChat};
+use crate::{chat::LLMChat, config::Config, ollama::stateless::OllamaChat, openai::OpenaAIChat, stateless_chat::StatelessChat};
 mod chat;
 mod stateless_chat;
 mod ollama;
+mod openai;
+
 mod config;
 
 #[derive(clap::Parser, Debug)]
@@ -77,16 +79,30 @@ async fn observe_alert(alert: &CreateMoiraTaskPayload, config: &Config, connecti
     let embedding_model = make_ollama_embedding_model(config.rag.embedding_model.clone());
     let embedding_pool = make_pgvector_pool(config.rag.pool_size, &config.rag.connection_string).await;
     let vector_store = make_pgvector_vector_store(embedding_model, embedding_pool);
-    let chat = OllamaChat::start_new(&config.model, &config.mcp, vector_store).await;
-    let mut chat = StatelessChat::new(chat, RedisLlmChatStorage::new(alert.trigger.id.clone(), connection_pool.get_pool()));
 
+    match &config.model {
+        config::Model::Ollama(ollama_config) => {
+            let chat = OllamaChat::start_new(&ollama_config, &config.mcp, vector_store).await;
+            let chat = StatelessChat::new(chat, RedisLlmChatStorage::new(alert.trigger.id.clone(), connection_pool.get_pool()));
+            make_magic(chat, alert).await;
+        },
+        config::Model::OpenAI(open_aiconfig) => {
+            let chat = OpenaAIChat::start_new(&open_aiconfig, &config.mcp, vector_store).await;
+            let chat = StatelessChat::new(chat, RedisLlmChatStorage::new(alert.trigger.id.clone(), connection_pool.get_pool()));
+            make_magic(chat, alert).await;
+        },
+    };
+
+}
+
+async fn make_magic(mut chat: StatelessChat<impl LLMChat, impl LLMChatStorage>, alert: &CreateMoiraTaskPayload) {
     if alert.events.iter().map(|e| if e.state == "OK" {true} else {false}).reduce(|acc, e| acc & e).unwrap() {
         println!("Stoping LLM");
         chat.stop_generation().await.unwrap();
         chat.archive_chat().await.unwrap();
     } else {
         println!("Try send to LLM {:?}", alert);
-        chat.send_message(Message::user(format!("Look at the serialized Moira alert: ```{:?}``` \n Use MCP tools in context to resolve alert reason.", alert))).await.unwrap();
+        chat.send_message(Message::user(format!("Look at the serialized alert: ```{:?}``` \n Use MCP tools in context to resolve alert reason.", alert))).await.unwrap();
     }
 }
 

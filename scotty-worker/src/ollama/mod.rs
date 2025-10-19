@@ -1,7 +1,7 @@
+pub mod stateless;
 use rmcp::{model::InitializeRequestParam, service::RunningService, transport::{SseClientTransport, TokioChildProcess}, RoleClient, ServiceExt as _};
 use tokio::process::Command;
 use crate::config::{self, McpConfig};
-pub mod stateless;
 
 pub async fn create_mcp_tools(config: &config::Mcp) -> (Vec<(rmcp::model::Tool, rmcp::service::ServerSink)>, Vec<RunningService<RoleClient, ()>>, Vec<RunningService<RoleClient, InitializeRequestParam>>) {
     let mut tools: Vec<(rmcp::model::Tool, rmcp::service::ServerSink)> = vec![];

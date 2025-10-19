@@ -5,7 +5,7 @@ pub struct Config {
     pub workers: WorkersConfig,
     pub amqp_connection_string: String,
     pub redis_connection_string: String,
-    pub model: String,
+    pub model: Model,
     pub rag: Rag,
     pub mcp: Mcp,
 }
@@ -23,12 +23,32 @@ impl Default for Config {
                 connection_string: "".to_string(),
                 pool_size: 0,
             },
-            model: Default::default(),
+            model: Model::Ollama(OllamaConfig { model: Default::default(), base_url: Default::default() }),
             amqp_connection_string: Default::default(),
             redis_connection_string: Default::default(),
             mcp: Default::default()
         }
     }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "type")]
+pub enum Model {
+    Ollama(OllamaConfig),
+    OpenAI(OpenAIConfig),
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct OllamaConfig {
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct OpenAIConfig {
+    pub api_key: String,
+    pub base_url: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
