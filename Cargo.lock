@@ -2653,6 +2653,7 @@ dependencies = [
  "amiquip",
  "axum",
  "clap",
+ "rig-core",
  "scotty-lib",
  "serde",
  "serde_json",

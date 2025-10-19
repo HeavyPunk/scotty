@@ -1,3 +1,6 @@
 [rabbit]
 amqp_connection_string = "amqp://guest:guest@localhost:5672"
 
+[storage]
+connection_string = "redis://127.0.0.1"
+
