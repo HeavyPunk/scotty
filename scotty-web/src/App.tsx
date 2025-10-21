@@ -1,31 +1,20 @@
+
 import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import './App.css';
+import {
+  Author,
+  MessageContent,
+  Message,
+  ChatMessage,
+  Chat,
+  ChatState,
+  ChatMetadata
+} from './models/chatModels';
 
-
-type Author = 'user' | 'assistant';
-
-type MessageContent = {
-  type: 'text';
-  text: string;
-};
-
-type Message = {
-  role: Author;
-  content: MessageContent[];
-};
-
-type ChatMessage = {
-  message: Message;
-};
-
-type Chat = {
-  id: string;
-  name?: string;
-};
 
 function ChatList({ chats, selectedChatId, onSelect }: {
   chats: Chat[];
@@ -53,7 +42,7 @@ interface ChatWindowProps {
   chat: Chat | undefined;
   messages: ChatMessage[];
   onSend: (msg: string) => void;
-  chatState?: 'Ready' | 'Working' | 'Stopped' | 'Archived';
+  chatState?: ChatState;
 }
 
 const ChatWindow: React.FC<ChatWindowProps> = ({ chat, messages, onSend, chatState }) => {
@@ -87,7 +76,7 @@ const ChatWindow: React.FC<ChatWindowProps> = ({ chat, messages, onSend, chatSta
             title={chatMsg.message.role === 'user' ? 'User' : 'Assistant'}
           >
             <span className="author">{chatMsg.message.role === 'user' ? '🧑' : '🤖'}</span>
-            {chatMsg.message.content.map((c, i) => (
+            {chatMsg.message.content.map((c: MessageContent, i: number) => (
               <div className="markdown-block">
                 <ReactMarkdown
                   key={i}
@@ -162,7 +151,7 @@ function App() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [chatMetadata, setChatMetadata] = useState<{ id: string; state: 'Ready' | 'Working' | 'Stopped' | 'Archived' } | null>(null);
+  const [chatMetadata, setChatMetadata] = useState<ChatMetadata | null>(null);
 
   useEffect(() => {
     fetch('/api/v1/chats')
