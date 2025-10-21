@@ -5,7 +5,7 @@ use axum::{routing::{get, post}, Json, Router};
 use clap::Parser;
 use scotty_lib::{redis::RedisConnectionPool, tasks::CreateMoiraTaskPayload};
 
-use crate::{chat_reading::{get_chat_list, get_chat_messages}, config::Config};
+use crate::{chat_reading::{get_chat_list, get_chat_messages, get_chat_metadata}, config::Config};
 
 mod config;
 mod chat_reading;
@@ -41,9 +41,13 @@ async fn main() {
             let state = shared_state.clone();
             move || get_chat_list(state.storage_connection_pool.clone())
         }))
-        .route("/api/v1/chat/{chat_id}", get({
+        .route("/api/v1/chat/messages/{chat_id}", get({
             let state = shared_state.clone();
             move |chat_id| get_chat_messages(state.storage_connection_pool.clone(), chat_id)
+        }))
+        .route("/api/v1/chat/metadata/{chat_id}", get({
+            let state = shared_state.clone();
+            move |chat_id| get_chat_metadata(state.storage_connection_pool.clone(), chat_id)
         }));
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
     axum::serve(listener, app).await.unwrap();

@@ -48,13 +48,15 @@ function ChatList({ chats, selectedChatId, onSelect }: {
     </div>
   );
 }
+
 interface ChatWindowProps {
   chat: Chat | undefined;
   messages: ChatMessage[];
   onSend: (msg: string) => void;
+  chatState?: 'Ready' | 'Working' | 'Stopped' | 'Archived';
 }
 
-const ChatWindow: React.FC<ChatWindowProps> = ({ chat, messages, onSend }) => {
+const ChatWindow: React.FC<ChatWindowProps> = ({ chat, messages, onSend, chatState }) => {
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -124,8 +126,20 @@ const ChatWindow: React.FC<ChatWindowProps> = ({ chat, messages, onSend }) => {
           value={input}
           onChange={e => setInput(e.target.value)}
           placeholder="Message here..."
+          disabled={chatState === 'Archived' || chatState === 'Working'}
         />
-        <button type="submit">Send</button>
+        {chatState === 'Ready' && (
+          <button type="submit">Send</button>
+        )}
+        {chatState === 'Working' && (
+          <button type="button" disabled style={{ position: 'relative' }}>
+            <span className="loader" style={{ marginRight: 8 }} />
+            Stop
+          </button>
+        )}
+        {chatState === 'Archived' && (
+          <button type="button" disabled>Archived</button>
+        )}
       </form>
     </div>
   );
@@ -148,6 +162,7 @@ function App() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatMetadata, setChatMetadata] = useState<{ id: string; state: 'Ready' | 'Working' | 'Stopped' | 'Archived' } | null>(null);
 
   useEffect(() => {
     fetch('/api/v1/chats')
@@ -168,9 +183,16 @@ function App() {
   useEffect(() => {
     if (!selectedChatId) {
       setMessages([]);
+      setChatMetadata(null);
       return;
     }
-    fetch(`/api/v1/chat/${selectedChatId}`)
+    fetch(`/api/v1/chat/metadata/${selectedChatId}`)
+      .then(res => res.json())
+      .then(data => {
+        setChatMetadata(data);
+      })
+      .catch(() => setChatMetadata(null));
+    fetch(`/api/v1/chat/messages/${selectedChatId}`)
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data.messages)) {
@@ -188,9 +210,32 @@ function App() {
       });
   }, [selectedChatId]);
 
+  // Polling chat metadata
+  useEffect(() => {
+    if (!selectedChatId) return;
+    let interval: NodeJS.Timeout | undefined;
+    const poll = () => {
+      fetch(`/api/v1/chat/metadata/${selectedChatId}`)
+        .then((res: Response) => res.json())
+        .then((data: { id: string; state: 'Ready' | 'Working' | 'Stopped' | 'Archived' }) => {
+          setChatMetadata(data);
+        })
+        .catch(() => {});
+    };
+    // Only poll if not archived
+    if (chatMetadata?.state !== 'Archived') {
+      interval = setInterval(poll, 2000);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [selectedChatId, chatMetadata?.state]);
+
+
   const selectedChat = chats.find(chat => chat.id === selectedChatId);
 
   const handleSend = (msg: string) => {
+    if (!chatMetadata || chatMetadata.state !== 'Ready') return;
     const userMsg: ChatMessage = {
       message: {
         role: 'user',
@@ -210,7 +255,7 @@ function App() {
         selectedChatId={selectedChatId}
         onSelect={setSelectedChatId}
       />
-      <ChatWindow chat={selectedChat} messages={messages} onSend={handleSend} />
+      <ChatWindow chat={selectedChat} messages={messages} onSend={handleSend} chatState={chatMetadata?.state} />
     </div>
   );
 }
